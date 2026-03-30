@@ -136,6 +136,14 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('chat-message', payload);
   });
 
+  // ─── Heartbeat (host → guests, periodic drift correction) ─────────
+  socket.on('video-heartbeat', ({ roomId, currentTime }) => {
+    const room = rooms[roomId];
+    if (!room || room.hostId !== socket.id) return;
+    const playing = room.state.playing;
+    socket.to(roomId).emit('time-heartbeat', { currentTime, playing });
+  });
+
   // ─── Request sync (guest asks for current state) ───────────────
   socket.on('request-sync', ({ roomId }) => {
     const room = rooms[roomId];

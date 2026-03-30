@@ -91,31 +91,10 @@ const viewerNum        = document.getElementById('viewer-num');
 const chatBadge        = document.getElementById('chat-badge');
 
 // ═══════════════════════════════════════════════════════════════
-//   PARTICLES BACKGROUND
-// ═══════════════════════════════════════════════════════════════
-
-(function initParticles() {
-  const container = document.getElementById('particles');
-  const colors = ['#f0569a', '#9b5de5', '#c77dff', '#f5a3d0', '#7c3aed'];
-  function spawn() {
-    const el = document.createElement('div');
-    el.className = 'particle';
-    const size = 3 + Math.random() * 6;
-    const dur  = 12 + Math.random() * 16;
-    const delay = Math.random() * 8;
-    el.style.cssText = `width:${size}px;height:${size}px;left:${Math.random()*100}%;
-      background:${colors[Math.floor(Math.random()*colors.length)]};
-      animation-duration:${dur}s;animation-delay:${delay}s;opacity:0;`;
-    container.appendChild(el);
-    setTimeout(() => el.remove(), (dur + delay) * 1000);
-  }
-  for (let i = 0; i < 30; i++) spawn();
-  setInterval(spawn, 700);
-})();
-
-// ═══════════════════════════════════════════════════════════════
 //   UTILITIES
 // ═══════════════════════════════════════════════════════════════
+
+
 
 function showPage(name) {
   pageHome.classList.toggle('active', name === 'home');
@@ -222,10 +201,22 @@ function getVKVideoInfo(url) {
   return null;
 }
 
+function getAnimeGoId(url) {
+  // matches animego.me/anime/<slug>
+  try {
+    const u = new URL(url);
+    if (u.hostname.includes('animego.me') && u.pathname.startsWith('/anime/')) {
+      return u.pathname.replace('/anime/', '').split('/')[0] || null;
+    }
+  } catch {}
+  return null;
+}
+
 function detectVideoType(url) {
   if (!url) return null;
   if (getYouTubeId(url)) return 'youtube';
   if (getVKVideoInfo(url)) return 'vk';
+  if (getAnimeGoId(url)) return 'animego';
   if (/\.(mp4|webm|ogg|mov)(\?|$)/i.test(url)) return 'mp4';
   return null;
 }
@@ -272,9 +263,29 @@ function buildEmbed(url, container, { autoplay = false, isRoom = false } = {}) {
     }
   } else if (videoType === 'vk') {
     buildVKEmbed(getVKVideoInfo(url), container, { autoplay, isRoom });
+  } else if (videoType === 'animego') {
+    buildAnimeGoEmbed(url, container, { isRoom });
   } else {
     buildMP4(url, container, { autoplay, isRoom });
   }
+}
+
+// ── AnimeGo embed ─────────────────────────────────────────────────
+// animego.me doesn't allow X-Frame-Options embedding, so we open a
+// dedicated "AnimeGo" overlay notice with a direct link to the page.
+function buildAnimeGoEmbed(url, container) {
+  const slug = getAnimeGoId(url);
+  container.innerHTML = `
+    <div class="player-placeholder" style="gap:1rem;padding:1.5rem;text-align:center;">
+      <div style="font-size:2.5rem;">🎌</div>
+      <div style="font-size:.95rem;font-weight:600;color:var(--text);">AnimeGo</div>
+      <p style="font-size:.82rem;color:var(--text-muted);line-height:1.6;">animego.me блокирует встраивание в iframe.<br/>Открой ссылку напрямую для просмотра.</p>
+      <a href="${url}" target="_blank" rel="noopener"
+         style="display:inline-block;padding:.5rem 1.2rem;background:linear-gradient(135deg,var(--brand-a),var(--brand-b));color:#fff;border-radius:8px;font-size:.85rem;font-weight:600;text-decoration:none;margin-top:.25rem;">
+        Открыть на AnimeGo ↗
+      </a>
+      <p style="font-size:.75rem;color:var(--text-dim);margin-top:.5rem;">Слаг: ${slug}</p>
+    </div>`;
 }
 
 // ── VK embed ──────────────────────────────────────────────────────
@@ -377,7 +388,7 @@ function startYTProgressTracker() {
 function buildMP4(url, container, { autoplay, isRoom }) {
   const video = document.createElement('video');
   video.src      = url;
-  video.controls = true; // Родные контролы включены у всех (для полноэкранного режима и звука)
+  video.controls = true;
   video.autoplay = autoplay;
   video.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000;';
   container.appendChild(video);
@@ -608,6 +619,28 @@ function showModalError(el, text) {
 //   ENTER / LEAVE ROOM
 // ═══════════════════════════════════════════════════════════════
 
+// ─── Chat focus mode ─────────────────────────────────────────────
+const roomLayout  = document.querySelector('.room-layout');
+const roomSidebar = document.querySelector('.room-sidebar');
+
+chatInput.addEventListener('focus', () => {
+  roomLayout?.classList.add('chat-focus');
+  roomSidebar?.classList.add('focused');
+  // Ensure chat tab is active
+  const chatTab = document.querySelector('[data-tab="chat"]');
+  if (chatTab && !chatTab.classList.contains('active')) chatTab.click();
+});
+
+chatInput.addEventListener('blur', () => {
+  // Small delay so send button click isn't swallowed
+  setTimeout(() => {
+    if (document.activeElement !== chatInput) {
+      roomLayout?.classList.remove('chat-focus');
+      roomSidebar?.classList.remove('focused');
+    }
+  }, 150);
+});
+
 function enterRoom(roomInfo, name) {
   myName   = name;
   myRoomId = roomInfo.roomId;
@@ -647,9 +680,13 @@ function enterRoom(roomInfo, name) {
     ? '🏠 Ты хост — скопируй инвайт-ссылку и поделись!'
     : `✅ Ты в комнате ${roomInfo.roomId}`
   );
+
+  // Start periodic sync
+  startSyncLoop();
 }
 
 function leaveRoom() {
+  stopSyncLoop();
   destroyCurrentPlayer();
   socket.disconnect();
   myRoomId = null; isHost = false; myName = '';
@@ -754,6 +791,47 @@ document.querySelectorAll('.sidebar-tab').forEach(tab => {
       chatMessages.scrollTop = chatMessages.scrollHeight;
     }
   });
+});
+
+// ═══════════════════════════════════════════════════════════════
+//   PERIODIC SYNC LOOP
+// ═══════════════════════════════════════════════════════════════
+
+let _syncLoopId = null;
+const SYNC_INTERVAL = 5000;  // every 5s
+const DRIFT_THRESHOLD = 2.0; // seconds before correcting
+
+function startSyncLoop() {
+  stopSyncLoop();
+  _syncLoopId = setInterval(() => {
+    if (!myRoomId) return;
+    if (isHost) {
+      // Host broadcasts heartbeat
+      const ct = hostCurrentTime();
+      socket.emit('video-heartbeat', { roomId: myRoomId, currentTime: ct });
+    } else {
+      // Guest requests re-sync
+      socket.emit('request-sync', { roomId: myRoomId });
+    }
+  }, SYNC_INTERVAL);
+}
+
+function stopSyncLoop() {
+  if (_syncLoopId) { clearInterval(_syncLoopId); _syncLoopId = null; }
+}
+
+// Guest receives heartbeat and corrects drift
+socket.on('time-heartbeat', ({ currentTime, playing }) => {
+  if (isHost) return;
+  let myTime = 0;
+  if (videoType === 'youtube' && ytPlayer?.getCurrentTime) myTime = ytPlayer.getCurrentTime();
+  else if (videoEl) myTime = videoEl.currentTime;
+
+  const drift = Math.abs(myTime - currentTime);
+  if (drift > DRIFT_THRESHOLD) {
+    if (playing) guestPlay(currentTime);
+    else         guestPause(currentTime);
+  }
 });
 
 // ═══════════════════════════════════════════════════════════════
